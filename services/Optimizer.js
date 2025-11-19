@@ -30,55 +30,67 @@ class helperFunctions {
 
   buildDependencyMap(tasksArray, dependencyMap) {
 
+    // Step 1: Add ALL tasks as keys (even those with no dependents)
     for (const task of tasksArray) {
-      for (const dependency of task.DEPENDENCY) {
-        if (!dependencyMap.has(dependency.DEPENDENT_TASKS)) {
-          dependencyMap.set(dependency.DEPENDENT_TASKS, []);
-        }
-        dependencyMap.get(dependency.DEPENDENT_TASKS).push(task.TASK);
+      if (!dependencyMap.has(task.TASK)) {
+        dependencyMap.set(task.TASK, []);
       }
     }
 
-    // // Optional: print nicely
-    // for (const [key, dependents] of dependencyMap) {
-    //   console.log(`${key} → ${dependents.join(", ")}`);
-    // }
+    // Step 2: Build edges: dependency → dependent
+    for (const task of tasksArray) {
+      for (const dependency of task.DEPENDENCY) {
 
-    return dependencyMap; // useful for future logic
+        const parent = dependency.DEPENDENT_TASKS;  // parent task
+        const child = task.TASK;                    // this task depends on parent
+
+        if (!dependencyMap.has(parent)) {
+          dependencyMap.set(parent, []);
+        }
+
+        // avoid duplicates
+        if (!dependencyMap.get(parent).includes(child)) {
+          dependencyMap.get(parent).push(child);
+        }
+      }
+    }
+
+    return dependencyMap;
   }
 
   topologicalSort(tasksArray, dependencyMap) {
     const inDegree = new Map();
 
-    // Initialize all tasks with 0 in-degree
+    // Initialize all nodes with 0 in-degree
     for (const task of tasksArray) {
       inDegree.set(task.TASK, 0);
     }
 
-    // Calculate in-degree for each node
-    for (const [key, dependents] of dependencyMap) {
+    // Count in-degrees
+    for (const [task, dependents] of dependencyMap) {
       for (const dependent of dependents) {
         inDegree.set(dependent, inDegree.get(dependent) + 1);
       }
     }
 
-    // Initialize queue with tasks having in-degree 0
+    // Queue of nodes with 0 in-degree
     const queue = new Queue();
-    for (const [task, degree] of inDegree) {
-      if (degree === 0) queue.enqueue(task);
+    for (const [task, deg] of inDegree) {
+      if (deg === 0) queue.enqueue(task);
     }
 
-    let result = new Map();
-    let uniqueID = 0;
+    const result = new Map();
+    let order = 1;
 
-    // Process queue
+    // BFS (Kahn's Algorithm)
     while (!queue.isEmpty()) {
-      const current = queue.dequeue();
-      result.set(current, uniqueID++);
+      const curr = queue.dequeue();
+      result.set(curr, order++);
 
-      if (dependencyMap.has(current)) {
-        for (const dependent of dependencyMap.get(current)) {
+      if (dependencyMap.has(curr)) {
+        for (const dependent of dependencyMap.get(curr)) {
           inDegree.set(dependent, inDegree.get(dependent) - 1);
+
           if (inDegree.get(dependent) === 0) {
             queue.enqueue(dependent);
           }
@@ -86,16 +98,12 @@ class helperFunctions {
       }
     }
 
-    // Check if topological sort possible (no cycles)
-    if (result.size !== tasksArray.length) {
+    // If missing nodes → cycle or incomplete graph
+    if (result.size !== inDegree.size) {
       console.log("Cycle detected or invalid dependency!");
-      return [];
+      return new Map();
     }
 
-    // for (const [key, value] of result) {
-    //   console.log(`${key} -> ${value}`);
-    // }
-    
     return result;
   }
 

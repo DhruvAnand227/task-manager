@@ -10,30 +10,46 @@ const prompt = promptSync();
 class TaskManagerMethods {
     async addEmployee() {
         try {
-            const name = prompt("Enter employee name: ");
+            const name = prompt("Enter employee name: ").trim();
             const age = Number(prompt(`Enter age of ${name}: `));
             const totalRoles = Number(prompt(`Enter the number of roles that ${name} have: `));
+
+            // basic validation
+            if (!name) return console.log("❌ Name is required");
+            if (!Number.isFinite(age) || age <= 0) return console.log("❌ Age must be a positive number");
+            if (!Number.isInteger(totalRoles) || totalRoles < 0) return console.log("❌ Total roles must be 0 or more");
 
             const newEmployee = new Employee({
                 NAME: name.toUpperCase(),
                 AGE: age,
+                WORKLOAD: 0,
             });
-
             await newEmployee.save();
 
-            for (let i = 0; i < totalRoles; i++) {
-                const designation = prompt(`${i + 1}. Enter role of ${name}: `);
+            const seen = new Set(); // avoid duplicate roles
 
+            for (let i = 0; i < totalRoles; i++) {
+                const designation = prompt(`${i + 1}. Enter role of ${name}: `).trim().toUpperCase();
+                if (!designation) {
+                    console.log("⏭️  Empty role skipped");
+                    continue;
+                }
+                if (seen.has(designation)) {
+                    console.log(`⚠️  Duplicate role "${designation}" skipped`);
+                    continue;
+                }
+                seen.add(designation);
+
+                // single DB call: push to both arrays
                 await Employee.updateOne(
                     { _id: newEmployee._id },
                     {
                         $push: {
-                            DESIGNATION: { ROLE: designation.toUpperCase() },
-                            DIVIDED_WORKLOAD: { WORK: designation.toUpperCase(), WORKLOAD: 0 }
+                            DESIGNATION: { ROLE: designation, ASSIGNED: false },
+                            DIVIDED_WORKLOAD: { WORK: designation, WORKLOAD: 0 }
                         }
                     }
                 );
-
             }
 
             console.log(`✅ Employee "${name}" added successfully!`);
@@ -44,75 +60,76 @@ class TaskManagerMethods {
 
     async addTask() {
         try {
-            const taskName = prompt("Enter task name: ");
+            const taskName = prompt("Enter task name: ").toUpperCase();
 
-            const findTask = await Task.findOne({ TASK: taskName.toUpperCase(), COMPLETED: false });
+            // STEP 1: Check if task already exists & is incomplete
+            const existingTask = await Task.findOne({ TASK: taskName, COMPLETED: false });
 
-            if (findTask != null) {
-                console.log(`${taskName.toUpperCase()} already pending to complete in database`, '\n')
-                console.log(`Do you want to increase number of employee's assigned to ${taskName.toUpperCase()} ?`);
+            if (existingTask) {
+                console.log(`\n${taskName} is already pending!\n`);
+                console.log(`Do you want to increase required employees?`);
 
-                const reply = prompt("y for yes || n for no : ");
+                const reply = prompt("y for yes, n for no: ");
 
-                if (reply === 'y') {
-                    const newEmployees = Number(prompt("Enter the number of employee's: "));
-
-                    const addedEmployees = findTask.EMPLOYEE_REQUIRED + newEmployees;
-
+                if (reply === "y") {
+                    const more = Number(prompt("Enter additional employees required: "));
                     await Task.updateOne(
-                        { _id: findTask._id },
-                        { $set: { EMPLOYEE_REQUIRED: addedEmployees } }
+                        { _id: existingTask._id },
+                        { $inc: { EMPLOYEE_REQUIRED: more } }
                     );
-
-                    console.log("New Employee's added successfully!");
+                    console.log("Employees updated successfully!");
                 }
 
                 return;
             }
 
+            // STEP 2: New task info
             const priority = Number(prompt("Enter task priority (1-10): "));
-            const employeeRequired = Number(prompt(`Enter the total employee's required for ${taskName}: `));
-            const deadline = prompt("Enter deadline (YYYY-MM-DD): ");
-            let dependency = prompt("Enter dependent task (or press Enter if none): ");
+            const employeeRequired = Number(prompt(`Enter employees required: `));
+            const deadline = new Date(prompt("Enter deadline (YYYY-MM-DD): "));
 
+            // STEP 3: Collect dependencies (only direct, no recursive merging)
             let dependencyArray = [];
+            let depName = prompt("Enter dependent task (or press Enter if none): ");
 
-            while (true) {
-                if (dependency === "") {
-                    break;
+            while (depName !== "") {
+                depName = depName.toUpperCase();
+
+                // Find dependency task
+                const depTask = await Task.findOne({ TASK: depName });
+
+                if (!depTask) {
+                    console.log(`Dependency ${depName} does not exist. Add it first!`);
+                    return;
                 }
-                else {
-                    const task = await Task.findOne({ TASK: dependency.toUpperCase() });
 
-                    if (!task) {
-                        console.log("This dependency does'nt exist in database", '\n');
-                        console.log(`Add ${dependency} first`);
-                        return;
-                    }
-                    dependencyArray.push({ DEPENDENT_TASKS: dependency.toUpperCase(), ID: task._id });
-
-                    if (task.DEPENDENCY.length !== 0) {
-                        for (const dependents of task.DEPENDENCY) {
-                            dependencyArray.push({ DEPENDENT_TASKS: dependents.DEPENDENT_TASKS.toUpperCase(), ID: dependents.ID });
-                        }
-                    }
-
-                    dependency = prompt("Enter dependent task (or press Enter if none): ");
+                // Avoid duplicates
+                if (!dependencyArray.some(d => d.DEPENDENT_TASKS === depName)) {
+                    dependencyArray.push({
+                        DEPENDENT_TASKS: depName,
+                        ID: depTask._id
+                    });
+                } else {
+                    console.log(`⚠ ${depName} already added. Skipping duplicate.`);
                 }
+
+                depName = prompt("Enter dependent task (or press Enter if none): ");
             }
 
+            // STEP 4: Save task
             const newTask = new Task({
-                TASK: taskName.toUpperCase(),
+                TASK: taskName,
                 PRIORITY: priority,
                 EMPLOYEE_REQUIRED: employeeRequired,
-                DEADLINE: new Date(deadline),
-                DEPENDENCY: (dependencyArray.length > 0) ? dependencyArray : [],
+                DEADLINE: deadline,
+                DEPENDENCY: dependencyArray
             });
 
             await newTask.save();
-            console.log(`✅ Task "${taskName}" added successfully!`);
+            console.log(`\n✅ Task "${taskName}" added successfully!`);
+
         } catch (err) {
-            console.log("❌ Error in adding task data:", err.message);
+            console.log("❌ Error in adding task:", err.message);
         }
     }
 
@@ -121,38 +138,49 @@ class TaskManagerMethods {
             const taskHeap = new MaxHeap("PRIORITY");
             const employeeHeap = new MaxHeap("WORKLOAD");
             const helper = new helperFunctions();
+
             let unassignedTasks = [];
             let dependentTasks = [];
 
+            // -------------------------------------------------------
+            // 1) Fetch all pending tasks (not completed, not fully assigned)
+            // -------------------------------------------------------
             const pendingTasks = await Task.find({
                 COMPLETED: false,
                 $expr: { $lt: [{ $size: "$ASSIGNED_TO" }, "$EMPLOYEE_REQUIRED"] }
             });
 
             if (pendingTasks.length === 0) {
-                console.log("No unassigned task available right now!");
+                console.log("No unassigned tasks available right now!");
                 return;
             }
 
-            for (let i = 0; i < pendingTasks.length; i++) {
-                taskHeap.push(pendingTasks[i]);
-            }
+            // Push into heap (priority-based)
+            for (const t of pendingTasks) taskHeap.push(t);
 
+            // -------------------------------------------------------
+            // 2) Build dependency graph + topo order (optional use)
+            // -------------------------------------------------------
             let dependencyMap = new Map();
             helper.buildDependencyMap(pendingTasks, dependencyMap);
-            const result = helper.topologicalSort(pendingTasks, dependencyMap);
 
+            // -------------------------------------------------------
+            // 3) Process tasks in priority order
+            // -------------------------------------------------------
             const size = taskHeap.size();
 
-            for (let j = 0; j < size; j++) {
-                // fetch employee data who's designation is same as heap top task name
-                const top = taskHeap.top();
+            for (let cycle = 0; cycle < size; cycle++) {
 
+                const top = taskHeap.top();  // highest priority task
+
+                // --------------------------------------------
+                // Dependency check (skip task if parent incomplete)
+                // --------------------------------------------
                 let dependenciesCompleted = true;
-                for (const dependents of top.DEPENDENCY) {
-                    const dependentData = await Task.findById({ _id: dependents.ID });
 
-                    if (dependentData.COMPLETED === false) {
+                for (const dep of top.DEPENDENCY) {
+                    const parentTask = await Task.findById(dep.ID);
+                    if (!parentTask || parentTask.COMPLETED === false) {
                         dependenciesCompleted = false;
                         break;
                     }
@@ -164,7 +192,13 @@ class TaskManagerMethods {
                     continue;
                 }
 
-                const employeeData = await Employee.find({ "DESIGNATION.ROLE": top.TASK, WORKLOAD: { $lt: 100 } });
+                // --------------------------------------------
+                // Fetch eligible employees (same role + workload < 100)
+                // --------------------------------------------
+                const employeeData = await Employee.find({
+                    "DESIGNATION.ROLE": top.TASK,
+                    WORKLOAD: { $lt: 100 }
+                });
 
                 if (employeeData.length === 0) {
                     unassignedTasks.push(top.TASK);
@@ -172,81 +206,115 @@ class TaskManagerMethods {
                     continue;
                 }
 
+                // --------------------------------------------
+                // Build employeeHeap with negative workload (maxheap)
+                // --------------------------------------------
                 employeeHeap.clear();
-                for (let k = 0; k < employeeData.length; k++) {
-                    employeeHeap.push({ ...employeeData[k]._doc, WORKLOAD: -employeeData[k].WORKLOAD });
+                for (const emp of employeeData) {
+                    employeeHeap.push({ ...emp._doc, WORKLOAD: -emp.WORKLOAD });
                 }
 
-                while (!employeeHeap.isEmpty()) {
-                    let taskAssigned = false;
-                    if (!taskAssigned) {
-                        const workLoad = helper.generateWorkload(new Date(), top.DEADLINE, top.PRIORITY);
+                // --------------------------------------------
+                // Assign employees as many as required
+                // --------------------------------------------
+                let anyAssigned = false;
 
-                        const topEmployee = employeeHeap.top();
-                        const currentWorkload = -topEmployee.WORKLOAD; // convert back to positive
+                // workload for this task computed ONCE
+                const workLoad = helper.generateWorkload(new Date(), top.DEADLINE, top.PRIORITY);
 
-                        const findEmployeeAssigned = await Task.findOne({
-                            TASK: top.TASK,
-                            "ASSIGNED_TO.NAME": topEmployee.NAME
-                        })
+                // fetch current assigned list ONCE
+                let assignedSet = new Set(top.ASSIGNED_TO.map(a => a.NAME));
+                let assignedCount = top.ASSIGNED_TO.length;
+                const required = top.EMPLOYEE_REQUIRED;
 
-                        if (!findEmployeeAssigned && currentWorkload + workLoad < 100) {
-                            await Task.updateOne(
-                                { TASK: top.TASK },
-                                { $push: { ASSIGNED_TO: { NAME: topEmployee.NAME, ID: topEmployee._id } } }
-                            );
-                            // 1️⃣ Update DESIGNATION -> ASSIGNED: true
-                            await Employee.updateOne(
-                                { _id: topEmployee._id, "DESIGNATION.ROLE": top.TASK },
-                                { $set: { "DESIGNATION.$.ASSIGNED": true } }
-                            );
+                while (!employeeHeap.isEmpty() && assignedCount < required) {
 
-                            // 2️⃣ Update DIVIDED_WORKLOAD -> WORKLOAD updated
-                            await Employee.updateOne(
-                                { _id: topEmployee._id, "DIVIDED_WORKLOAD.WORK": top.TASK },
-                                { $set: { "DIVIDED_WORKLOAD.$.WORKLOAD": workLoad } }
-                            );
+                    const topEmployee = employeeHeap.top();
+                    const currentWorkload = -topEmployee.WORKLOAD;
 
-                            // 3️⃣ Update main WORKLOAD (overall)
-                            await Employee.updateOne(
-                                { _id: topEmployee._id },
-                                { $set: { WORKLOAD: currentWorkload + workLoad } }
-                            );
+                    // skip if already assigned
+                    if (assignedSet.has(topEmployee.NAME)) {
+                        employeeHeap.pop();
+                        continue;
+                    }
 
-                            taskAssigned = true;
+                    // check workload capacity
+                    if (currentWorkload + workLoad < 100) {
 
-                            employeeHeap.pop();
-                        }
-                        else {
-                            employeeHeap.pop();
-                        }
+                        // -----------------------------
+                        // Assign task to employee
+                        // -----------------------------
+                        await Task.updateOne(
+                            { TASK: top.TASK },
+                            {
+                                $push: {
+                                    ASSIGNED_TO: {
+                                        NAME: topEmployee.NAME,
+                                        ID: topEmployee._id
+                                    }
+                                }
+                            }
+                        );
+
+                        await Employee.updateOne(
+                            { _id: topEmployee._id, "DESIGNATION.ROLE": top.TASK },
+                            { $set: { "DESIGNATION.$.ASSIGNED": true } }
+                        );
+
+                        await Employee.updateOne(
+                            { _id: topEmployee._id, "DIVIDED_WORKLOAD.WORK": top.TASK },
+                            { $set: { "DIVIDED_WORKLOAD.$.WORKLOAD": workLoad } }
+                        );
+
+                        await Employee.updateOne(
+                            { _id: topEmployee._id },
+                            { $set: { WORKLOAD: currentWorkload + workLoad } }
+                        );
+
+                        // update local memory
+                        assignedSet.add(topEmployee.NAME);
+                        assignedCount++;
+                        anyAssigned = true;
+
+                        // remove used employee
+                        employeeHeap.pop();
+                    }
+                    else {
+                        // skip this employee
+                        employeeHeap.pop();
                     }
                 }
 
-                if (!taskAssigned) {
+                // --------------------------------------------
+                // If nobody assigned at all
+                // --------------------------------------------
+                if (!anyAssigned) {
                     unassignedTasks.push(top.TASK);
                 }
 
+                // --------------------------------------------
+                // Move to next task
+                // --------------------------------------------
                 taskHeap.pop();
             }
 
+            // -------------------------------------------------------
+            // 4) Final reporting
+            // -------------------------------------------------------
             if (unassignedTasks.length > 0) {
-                console.log("\n These tasks could not be assigned due to lack of employees:\n");
-                unassignedTasks.forEach((task, i) => console.log(`${i + 1}. ${task}`));
+                console.log("\nTasks not assigned due to lack of employees:\n");
+                unassignedTasks.forEach((t, i) => console.log(`${i + 1}. ${t}`));
             } else {
-                console.log("\n All tasks successfully assigned!");
+                console.log("\nAll tasks were assigned successfully!");
             }
 
             if (dependentTasks.length > 0) {
-                console.log("\n These tasks could not be assigned because their dependencies are not completed\n");
-                dependentTasks.forEach((task, i) => console.log(`${i + 1}. ${task}`));
-            } else {
-                console.log("\n All tasks successfully assigned!");
+                console.log("\nTasks not assigned due to incomplete dependencies:\n");
+                dependentTasks.forEach((t, i) => console.log(`${i + 1}. ${t}`));
             }
 
-        }
-        catch (err) {
-            console.log("Error in assigning tasks", err);
+        } catch (err) {
+            console.log("Error in assigning tasks:", err);
         }
     }
 
@@ -258,24 +326,30 @@ class TaskManagerMethods {
         const pendingTasks = await Task.find({ COMPLETED: false });
 
         helper.buildDependencyMap(allTasks, dependencyMap);
-        const tasks = helper.topologicalSort(allTasks, dependencyMap);
-        console.log('\n', "Execution order of all tasks:", '\n');
 
-        let i = 1;
-        for (const [key, value] of tasks) {
-            if (i >= tasks.size) process.stdout.write(`${key}`);
-            else process.stdout.write(`${key} -> `);
-            i++;
+        const tasksMap = helper.topologicalSort(allTasks, dependencyMap);
+        // tasksMap → Map { taskName → orderNumber }
+
+        console.log("\nExecution order of all tasks:\n");
+
+        // Convert Map → Array and sort by value (order)
+        const sortedTasks = Array.from(tasksMap.entries())
+            .sort((a, b) => a[1] - b[1]);
+
+        // Print in proper order
+        for (let i = 0; i < sortedTasks.length; i++) {
+            const [taskName, order] = sortedTasks[i];
+
+            if (i === sortedTasks.length - 1)
+                process.stdout.write(taskName);
+            else
+                process.stdout.write(taskName + " -> ");
         }
-        console.log('\n', '\n', "Pending Tasks:", '\n');
 
-        let uncompletedTasks = [];
+        console.log("\n\nPending Tasks:\n");
 
-        for (const task of pendingTasks) {
-            uncompletedTasks.push(task.TASK);
-        }
-
-        console.log(uncompletedTasks);
+        const uncompleted = pendingTasks.map(t => t.TASK);
+        console.log(uncompleted);
     }
 
     async markComplete() {
